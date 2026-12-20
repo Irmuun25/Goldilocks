@@ -1,0 +1,2244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GOLDILOCKS // Daily Median Telemetry</title>
+
+  <!-- Google Fonts: Space Grotesk (Display) + JetBrains Mono (Telemetry HUD) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            display: ['"Space Grotesk"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    :root {
+      --hud-border: rgba(255, 255, 255, 0.12);
+      --hud-bg: rgba(10, 14, 24, 0.72);
+      --hud-bg-strong: rgba(8, 11, 20, 0.88);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background-color: #060811;
+      color: #f1f5f9;
+      font-family: 'Space Grotesk', sans-serif;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Full-screen reactive canvas */
+    #bg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    /* Subtle CRT Scanline + Vignette Overlay */
+    .scanlines {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background:
+        repeating-linear-gradient(
+          0deg,
+          rgba(0, 0, 0, 0.14) 0px,
+          rgba(0, 0, 0, 0.14) 1px,
+          transparent 1px,
+          transparent 3px
+        ),
+        radial-gradient(circle at center, transparent 48%, rgba(2, 4, 10, 0.72) 100%);
+    }
+
+    /* Glassmorphic Telemetry HUD Cards */
+    .hud-card {
+      background: var(--hud-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--hud-border);
+      box-shadow:
+        0 20px 50px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .hud-card-strong {
+      background: var(--hud-bg-strong);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow:
+        0 24px 60px rgba(0, 0, 0, 0.7),
+        inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+
+    /* Tactile Krillion-style buttons */
+    .btn-tactile {
+      transition: transform 0.12s ease, box-shadow 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+    }
+    .btn-tactile:hover:not(:disabled) {
+      transform: translateY(-1px);
+    }
+    .btn-tactile:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    /* Shake animation for rejected signal */
+    @keyframes hud-shake {
+      0%, 100% { transform: translateX(0); }
+      18% { transform: translateX(-8px); }
+      36% { transform: translateX(7px); }
+      54% { transform: translateX(-5px); }
+      72% { transform: translateX(4px); }
+      88% { transform: translateX(-2px); }
+    }
+    .animate-shake {
+      animation: hud-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+    }
+
+    /* Fade-in up transition */
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(12px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .animate-fade-up {
+      animation: fadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+
+    /* Thermal spectrum gradient bar */
+    .thermal-bar {
+      background: linear-gradient(
+        90deg,
+        #ef4444 0%,
+        #f97316 20%,
+        #eab308 38%,
+        #10b981 47%,
+        #fbbf24 50%,
+        #10b981 53%,
+        #06b6d4 65%,
+        #3b82f6 82%,
+        #60a5fa 100%
+      );
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.3);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.5);
+    }
+  </style>
+</head>
+<body class="selection:bg-amber-400/30 selection:text-amber-200">
+
+  <!-- Full-Screen Dynamic Canvas Background -->
+  <canvas id="bg-canvas"></canvas>
+  <div class="scanlines"></div>
+
+  <!-- Main App Shell -->
+  <div class="relative z-10 min-h-screen flex flex-col justify-between">
+
+    <!-- Top Telemetry Header HUD -->
+    <header class="w-full border-b border-white/10 bg-slate-950/60 backdrop-blur-md sticky top-0 z-30">
+      <div class="max-w-5xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+
+        <!-- Brand & Run Identifier -->
+        <button id="btn-home" class="flex items-center gap-2.5 text-left group focus:outline-none">
+          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-300 via-emerald-400 to-cyan-400 p-[1.5px] shadow-lg shadow-amber-500/20">
+            <div class="w-full h-full rounded-[7px] bg-slate-950 flex items-center justify-center">
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-300 shadow-[0_0_10px_#fbbf24] group-hover:scale-125 transition-transform"></span>
+            </div>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-display font-bold tracking-wider text-sm sm:text-base text-white">GOLDILOCKS</span>
+              <span id="hud-run-tag" class="font-mono text-[10px] sm:text-xs px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">DAILY #---</span>
+            </div>
+            <div class="font-mono text-[10px] text-slate-400 tracking-widest uppercase hidden sm:block">ORBITAL MEDIAN TELEMETRY</div>
+          </div>
+        </button>
+
+        <!-- Center / Right Telemetry Controls -->
+        <div class="flex items-center gap-1.5 sm:gap-2.5">
+          <!-- Live Score Pill (Visible during gameplay) -->
+          <div id="hud-score-pill" class="hidden items-center gap-2 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 font-mono text-xs">
+            <span class="text-slate-400">SCORE</span>
+            <span id="hud-score-val" class="text-amber-300 font-bold">0</span>
+            <span id="hud-score-max" class="text-slate-500">/ 700</span>
+          </div>
+
+          <!-- Endless Shields Pill -->
+          <div id="hud-shields-pill" class="hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-400/25 font-mono text-xs text-emerald-300">
+            <span id="hud-shields-icons">🛡️🛡️🛡️</span>
+          </div>
+
+          <!-- Background Theme Selector Pill -->
+          <button id="btn-theme" title="Cycle Background Environment" class="btn-tactile flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 font-mono text-[11px] text-slate-200">
+            <span id="theme-dot" class="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_currentColor]"></span>
+            <span id="theme-label" class="hidden md:inline">AUTO-REACTIVE</span>
+          </button>
+
+          <!-- Sound Toggle -->
+          <button id="btn-sound" title="Toggle Synth Audio" class="btn-tactile p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 font-mono text-xs text-slate-200 flex items-center gap-1">
+            <span id="sound-icon">🔊</span>
+          </button>
+
+          <!-- How to Play -->
+          <button id="btn-help" title="How to Play" class="btn-tactile px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 font-mono text-xs text-slate-200">
+            ?
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Centered Viewport -->
+    <main class="flex-1 flex items-center justify-center px-3 sm:px-6 py-6 sm:py-10">
+      <div class="w-full max-w-2xl">
+
+        <!-- ==================== 1. TITLE / MODE SELECT SCREEN ==================== -->
+        <section id="screen-title" class="hud-card rounded-2xl p-6 sm:p-8 animate-fade-up">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-5">
+            <span class="font-mono text-[11px] tracking-widest uppercase text-amber-300/90 flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              HABITABLE ZONE // CALIBRATION READY
+            </span>
+            <span id="title-countdown" class="font-mono text-[11px] text-slate-400">NEXT DAILY: --:--:--</span>
+          </div>
+
+          <h1 class="font-display text-4xl sm:text-5xl font-bold tracking-tight text-white mb-3">
+            HIT THE <span class="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-emerald-300 to-cyan-300">EXACT MEDIAN</span>.
+          </h1>
+          <p class="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
+            Not the #1 most famous. Not the most obscure. Name an entry right in the <strong class="text-white">exact middle</strong> of a ranked list — not <span class="text-rose-400 font-semibold">Too Hot</span>, not <span class="text-sky-400 font-semibold">Too Cold</span>, just <span class="text-amber-300 font-semibold">Goldilocks</span>.
+          </p>
+
+          <!-- Mini Visual Thermal Legend -->
+          <div class="mb-7 p-3.5 rounded-xl bg-slate-950/60 border border-white/10">
+            <div class="flex justify-between font-mono text-[10px] sm:text-xs mb-2">
+              <span class="text-rose-400 font-semibold">🔥 #1 TOO HOT</span>
+              <span class="text-amber-300 font-bold">✨ MEDIAN (100 PTS)</span>
+              <span class="text-sky-400 font-semibold">❄️ #N TOO COLD</span>
+            </div>
+            <div class="h-2.5 w-full rounded-full thermal-bar relative overflow-hidden">
+              <div class="absolute left-1/2 top-0 bottom-0 w-1 -translate-x-1/2 bg-white shadow-[0_0_8px_#fff]"></div>
+            </div>
+          </div>
+
+          <!-- Mode Buttons -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mb-6">
+            <!-- Daily Calibration -->
+            <button id="btn-start-daily" class="btn-tactile group text-left p-4 rounded-xl bg-gradient-to-br from-amber-400/20 via-emerald-500/15 to-slate-900/80 hover:from-amber-400/30 hover:via-emerald-500/25 border border-amber-300/40 shadow-lg shadow-amber-500/10">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="font-mono text-[11px] font-bold tracking-wider text-amber-300 uppercase">DAILY CALIBRATION</span>
+                <span id="daily-status-badge" class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 border border-emerald-400/30">7 PROMPTS</span>
+              </div>
+              <div class="font-display text-lg font-bold text-white group-hover:text-amber-200 transition-colors">Play Today's Run →</div>
+              <div class="text-xs text-slate-300 mt-1">Same 7 categories for everyone. 25s per prompt. 700 pts max.</div>
+            </button>
+
+            <!-- Endless Orbit -->
+            <button id="btn-start-endless" class="btn-tactile group text-left p-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="font-mono text-[11px] font-bold tracking-wider text-cyan-300 uppercase">ENDLESS ORBIT</span>
+                <span class="font-mono text-[10px] px-2 py-0.5 rounded-full bg-cyan-400/15 text-cyan-300 border border-cyan-400/30">3 SHIELDS</span>
+              </div>
+              <div class="font-display text-lg font-bold text-white group-hover:text-cyan-200 transition-colors">Launch Endless →</div>
+              <div class="text-xs text-slate-300 mt-1">All 14 categories randomized. Earn a shield back on 100-pt hits.</div>
+            </button>
+          </div>
+
+          <!-- Local Stats Strip -->
+          <div class="grid grid-cols-3 gap-2 pt-4 border-t border-white/10 font-mono text-center">
+            <div class="p-2 rounded-lg bg-white/[0.03]">
+              <div class="text-[10px] text-slate-400 uppercase">DAILY STREAK</div>
+              <div id="stat-streak" class="text-lg font-bold text-white mt-0.5">0</div>
+            </div>
+            <div class="p-2 rounded-lg bg-white/[0.03]">
+              <div class="text-[10px] text-slate-400 uppercase">BEST DAILY</div>
+              <div id="stat-best-daily" class="text-lg font-bold text-amber-300 mt-0.5">—</div>
+            </div>
+            <div class="p-2 rounded-lg bg-white/[0.03]">
+              <div class="text-[10px] text-slate-400 uppercase">BEST ENDLESS</div>
+              <div id="stat-best-endless" class="text-lg font-bold text-cyan-300 mt-0.5">—</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. ACTIVE GAMEPLAY SCREEN ==================== -->
+        <section id="screen-play" class="hidden hud-card rounded-2xl p-5 sm:p-7 animate-fade-up">
+          <!-- Top Metadata Bar -->
+          <div class="flex items-center justify-between gap-2 mb-3 font-mono text-xs">
+            <div class="flex items-center gap-2">
+              <span id="play-round-tag" class="px-2 py-0.5 rounded bg-white/10 text-white font-bold">PROMPT 1 / 7</span>
+              <span id="play-list-size" class="text-slate-400">N = 50 ENTRIES</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-slate-400">T-MINUS</span>
+              <span id="play-timer-text" class="text-sm font-bold text-amber-300 tabular-nums">25.0s</span>
+            </div>
+          </div>
+
+          <!-- 25s Telemetry Progress Bar -->
+          <div class="w-full h-2 rounded-full bg-slate-900/90 border border-white/10 overflow-hidden mb-6">
+            <div id="play-timer-bar" class="h-full w-full bg-gradient-to-r from-emerald-400 via-amber-300 to-amber-400 transition-none"></div>
+          </div>
+
+          <!-- Category & Prompt -->
+          <div class="mb-6">
+            <div id="play-category-label" class="font-mono text-[11px] uppercase tracking-widest text-cyan-300 mb-1.5">CATEGORY // TELEMETRY</div>
+            <h2 id="play-prompt-text" class="font-display text-2xl sm:text-3xl font-bold text-white leading-tight mb-3">
+              Name a US State by Population
+            </h2>
+            <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400 bg-slate-950/60 px-3 py-2 rounded-lg border border-white/10">
+              <span id="play-high-hint" class="text-rose-300/90">🔥 #1 MOST POPULOUS</span>
+              <span id="play-target-hint" class="text-amber-300 font-bold">🎯 TARGET: #25–#26</span>
+              <span id="play-low-hint" class="text-sky-300/90">❄️ #50 LEAST POPULOUS</span>
+            </div>
+          </div>
+
+          <!-- Answer Input Form -->
+          <form id="answer-form" autocomplete="off" class="space-y-3">
+            <div id="input-wrapper" class="relative">
+              <input
+                id="answer-input"
+                type="text"
+                placeholder="Type your median guess..."
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+                class="w-full px-4 py-4 pr-28 rounded-xl bg-slate-950/85 border-2 border-white/15 focus:border-amber-300/80 focus:outline-none text-white font-display text-lg sm:text-xl placeholder:text-slate-500 transition-colors"
+              />
+              <button
+                type="submit"
+                id="btn-lock-in"
+                class="btn-tactile absolute right-2 top-2 bottom-2 px-4 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950 font-mono font-extrabold text-xs sm:text-sm tracking-wider uppercase shadow-lg shadow-amber-500/20"
+              >
+                LOCK IN
+              </button>
+            </div>
+
+            <!-- Feedback Toast + Skip Row -->
+            <div class="flex items-center justify-between gap-2 min-h-[28px]">
+              <div id="reject-toast" class="font-mono text-xs font-semibold text-rose-400 opacity-0 transition-opacity duration-200 flex items-center gap-1.5">
+                <span>⚠</span>
+                <span>SIGNAL REJECTED — TRY AGAIN</span>
+              </div>
+              <button
+                type="button"
+                id="btn-skip"
+                class="font-mono text-xs text-slate-400 hover:text-rose-300 transition-colors px-2 py-1 rounded hover:bg-white/5"
+              >
+                SKIP PROMPT →
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- ==================== 3. RESULT REVEAL CARD ==================== -->
+        <section id="screen-reveal" class="hidden hud-card rounded-2xl p-5 sm:p-7 animate-fade-up">
+          <!-- Tier Header -->
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2.5">
+              <span id="reveal-tier-badge" class="font-mono text-xs font-extrabold px-3 py-1 rounded-full uppercase tracking-wider bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                ✨ GOLDILOCKS
+              </span>
+              <span id="reveal-direction-tag" class="font-mono text-xs font-bold text-emerald-300">JUST RIGHT</span>
+            </div>
+            <div class="font-mono text-lg sm:text-xl font-extrabold text-white">
+              +<span id="reveal-points">100</span> <span class="text-xs text-slate-400 font-normal">PTS</span>
+            </div>
+          </div>
+
+          <!-- Your Answer & Rank -->
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-white/10 mb-5">
+            <div class="font-mono text-[10px] uppercase tracking-widest text-slate-400 mb-1" id="reveal-category-name">US STATES BY POPULATION</div>
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <div id="reveal-answer-name" class="font-display text-2xl sm:text-3xl font-bold text-white">Alabama</div>
+              <div class="font-mono text-sm sm:text-base font-bold text-amber-300" id="reveal-rank-text">#24 of 50</div>
+            </div>
+            <div id="reveal-value-text" class="font-mono text-xs text-slate-300 mt-1">5.11M people</div>
+          </div>
+
+          <!-- Interactive Thermal Spectrum Bar -->
+          <div class="mb-6">
+            <div class="flex justify-between font-mono text-[10px] text-slate-400 mb-2">
+              <span>#1 SCORCHING</span>
+              <span class="text-amber-300 font-bold">🎯 MEDIAN</span>
+              <span id="reveal-max-rank">#50 FREEZING</span>
+            </div>
+
+            <div class="relative h-5 flex items-center">
+              <!-- Gradient Track -->
+              <div class="w-full h-3 rounded-full thermal-bar relative overflow-hidden shadow-inner">
+                <!-- Sweet Zone Highlight -->
+                <div class="absolute left-[46%] right-[46%] top-0 bottom-0 bg-white/30"></div>
+                <div class="absolute left-1/2 top-0 bottom-0 w-0.5 -translate-x-1/2 bg-white"></div>
+              </div>
+
+              <!-- Animated Guess Marker -->
+              <div
+                id="reveal-marker"
+                class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-white border-[3px] border-slate-950 shadow-[0_0_14px_rgba(255,255,255,0.9)] transition-all duration-700 ease-out"
+                style="left: 50%;"
+              ></div>
+            </div>
+          </div>
+
+          <!-- Exact Median Comparison -->
+          <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 mb-6 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-mono text-[10px] uppercase tracking-wider text-emerald-300">EXACT MEDIAN REFERENCE</div>
+              <div id="reveal-median-answer" class="font-display font-bold text-white text-sm sm:text-base mt-0.5">
+                #25 Louisiana (4.57M) &amp; #26 Kentucky (4.53M)
+              </div>
+            </div>
+            <div id="reveal-shield-bonus" class="hidden font-mono text-xs font-bold text-emerald-300 bg-emerald-400/20 px-2.5 py-1 rounded-lg">
+              +1 SHIELD RESTORED 🛡️
+            </div>
+          </div>
+
+          <!-- Next Button -->
+          <button
+            id="btn-next-prompt"
+            class="btn-tactile w-full py-3.5 rounded-xl bg-white hover:bg-amber-200 text-slate-950 font-mono font-extrabold text-sm tracking-wider uppercase shadow-lg"
+          >
+            NEXT PROMPT → <span class="text-slate-500 font-normal ml-1 hidden sm:inline">[ENTER]</span>
+          </button>
+        </section>
+
+        <!-- ==================== 4. MISSION DEBRIEF (END OF RUN) ==================== -->
+        <section id="screen-summary" class="hidden hud-card rounded-2xl p-5 sm:p-7 animate-fade-up">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <span id="summary-mode-tag" class="font-mono text-xs uppercase tracking-widest text-amber-300 font-bold">MISSION DEBRIEF // DAILY #---</span>
+            <span id="summary-rating-badge" class="font-mono text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-400/20 text-emerald-300 border border-emerald-400/30">
+              HABITABLE PERFECTION
+            </span>
+          </div>
+
+          <!-- Big Score Display -->
+          <div class="flex items-end justify-between gap-4 p-4 rounded-xl bg-slate-950/70 border border-white/10 mb-5">
+            <div>
+              <div class="font-mono text-[11px] text-slate-400 uppercase">FINAL TELEMETRY SCORE</div>
+              <div class="font-display text-4xl sm:text-5xl font-bold text-white mt-1">
+                <span id="summary-score">0</span>
+                <span id="summary-max-score" class="text-xl text-slate-500 font-mono">/ 700</span>
+              </div>
+            </div>
+            <div class="text-right font-mono">
+              <div class="text-2xl tracking-widest" id="summary-emoji-bar">✨✨🟢🟡🟠🔥❄️</div>
+              <div id="summary-next-daily" class="text-[11px] text-slate-400 mt-1">NEXT DAILY: --:--:--</div>
+            </div>
+          </div>
+
+          <!-- Breakdown List -->
+          <div id="summary-breakdown" class="space-y-2 max-h-64 overflow-y-auto pr-1 mb-6">
+            <!-- Populated dynamically -->
+          </div>
+
+          <!-- Action Buttons -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              id="btn-copy-share"
+              class="btn-tactile py-3.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950 font-mono font-extrabold text-xs sm:text-sm tracking-wider uppercase shadow-lg shadow-amber-500/20"
+            >
+              📋 COPY SCORECARD
+            </button>
+            <button
+              id="btn-play-again"
+              class="btn-tactile py-3.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-mono font-bold text-xs sm:text-sm tracking-wider uppercase"
+            >
+              LAUNCH ENDLESS ORBIT →
+            </button>
+          </div>
+          <div id="copy-confirm" class="text-center font-mono text-xs text-emerald-300 mt-2.5 h-4 opacity-0 transition-opacity">
+            SCORECARD COPIED TO CLIPBOARD!
+          </div>
+        </section>
+
+      </div>
+    </main>
+
+    <!-- Footer Telemetry Strip -->
+    <footer class="w-full py-3 px-4 text-center font-mono text-[10px] text-slate-500 tracking-wider">
+      GOLDILOCKS TELEMETRY // 14 RANKED DATASETS // NOT TOO HOT • NOT TOO COLD • JUST RIGHT
+    </footer>
+  </div>
+
+  <!-- ==================== HOW TO PLAY MODAL ==================== -->
+  <div id="modal-help" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="hud-card-strong rounded-2xl max-w-lg w-full p-6 animate-fade-up">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-display text-xl font-bold text-white">HOW TO PLAY GOLDILOCKS</h3>
+        <button id="btn-close-help" class="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 font-mono text-xs">✕</button>
+      </div>
+      <div class="space-y-3 text-sm text-slate-300 leading-relaxed">
+        <p>
+          In <strong class="text-amber-300">Goldilocks</strong>, you're given a ranked category (like 50 US States by Population). Your goal is to name an entry right in the <strong class="text-white">exact middle (median)</strong>.
+        </p>
+        <ul class="space-y-2 font-mono text-xs bg-slate-950/70 p-3.5 rounded-xl border border-white/10">
+          <li class="flex justify-between"><span class="text-amber-300 font-bold">✨ GOLDILOCKS (≤ 8% off)</span><span class="text-white font-bold">100 PTS</span></li>
+          <li class="flex justify-between"><span class="text-emerald-300 font-bold">🟢 SWEET SPOT (≤ 18% off)</span><span class="text-white font-bold">85 PTS</span></li>
+          <li class="flex justify-between"><span class="text-yellow-300 font-bold">🟡 BALANCED (≤ 34% off)</span><span class="text-white font-bold">60 PTS</span></li>
+          <li class="flex justify-between"><span class="text-orange-300 font-bold">🟠/🔵 DRIFTING (≤ 55% off)</span><span class="text-white font-bold">30 PTS</span></li>
+          <li class="flex justify-between"><span class="text-rose-400 font-bold">🔥/❄️ SCORCHING / FREEZING</span><span class="text-white font-bold">10 PTS</span></li>
+          <li class="flex justify-between"><span class="text-slate-400 font-bold">⬛ TIMEOUT / SKIP</span><span class="text-slate-400 font-bold">0 PTS</span></li>
+        </ul>
+        <p class="text-xs text-slate-400">
+          You have <strong>25 seconds</strong> per prompt. Invalid guesses only cost you time — keep typing until your signal locks in! Common abbreviations (e.g., <code class="text-amber-200">TX</code>, <code class="text-amber-200">Fe</code>, <code class="text-amber-200">NYC</code>) and minor typos are accepted.
+        </p>
+      </div>
+      <button id="btn-help-got-it" class="btn-tactile mt-5 w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-mono font-extrabold text-xs uppercase tracking-wider">
+        CALIBRATION UNDERSTOOD
+      </button>
+    </div>
+  </div>
+
+  <script>
+    /* ============================================================================
+       1. FULL-SCREEN REACTIVE HTML5 CANVAS BACKGROUND
+       Smoothly morphs between orbital palettes (Nebula, Hot, Cold, Aurora)
+    ============================================================================ */
+    const CanvasBG = (() => {
+      const canvas = document.getElementById('bg-canvas');
+      const ctx = canvas.getContext('2d');
+
+      const PALETTES = {
+        nebula: {
+          name: 'DEEP NEBULA',
+          dot: '#a78bfa',
+          bg1: [8, 10, 26],
+          bg2: [24, 16, 56],
+          accent: [251, 191, 36],   // Gold habitable ring
+          glow: [129, 140, 248],    // Indigo glow
+          particleMode: 'drift',
+        },
+        hot: {
+          name: 'SOLAR FLARE',
+          dot: '#fb7185',
+          bg1: [24, 6, 10],
+          bg2: [68, 16, 14],
+          accent: [249, 115, 22],   // Solar orange
+          glow: [239, 68, 68],      // Crimson
+          particleMode: 'ember',
+        },
+        cold: {
+          name: 'ABYSSAL CRYO',
+          dot: '#38bdf8',
+          bg1: [5, 14, 28],
+          bg2: [10, 38, 66],
+          accent: [56, 189, 248],   // Cryo cyan
+          glow: [96, 165, 250],     // Frost blue
+          particleMode: 'frost',
+        },
+        aurora: {
+          name: 'HABITABLE AURORA',
+          dot: '#34d399',
+          bg1: [5, 20, 22],
+          bg2: [12, 46, 44],
+          accent: [251, 191, 36],   // Gold
+          glow: [16, 185, 129],     // Emerald
+          particleMode: 'aurora',
+        },
+      };
+
+      const THEME_ORDER = ['auto', 'nebula', 'aurora', 'hot', 'cold'];
+      let themeMode = 'auto';
+      let targetKey = 'nebula';
+
+      // Current interpolated RGB values
+      const cur = {
+        bg1: [...PALETTES.nebula.bg1],
+        bg2: [...PALETTES.nebula.bg2],
+        accent: [...PALETTES.nebula.accent],
+        glow: [...PALETTES.nebula.glow],
+      };
+
+      let width = 0;
+      let height = 0;
+      let particles = [];
+      let pulseWaves = [];
+      let time = 0;
+
+      function resize() {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+        if (particles.length === 0) initParticles();
+      }
+
+      function initParticles() {
+        particles = [];
+        const count = Math.min(90, Math.floor((window.innerWidth * window.innerHeight) / 14000));
+        for (let i = 0; i < count; i++) {
+          particles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: Math.random() * 2 + 0.6,
+            vx: (Math.random() - 0.5) * 0.35,
+            vy: (Math.random() - 0.5) * 0.35,
+            alpha: Math.random() * 0.6 + 0.2,
+            phase: Math.random() * Math.PI * 2,
+          });
+        }
+      }
+
+      function lerpArr(a, b, t) {
+        for (let i = 0; i < 3; i++) a[i] += (b[i] - a[i]) * t;
+      }
+
+      function rgb(arr, alpha = 1) {
+        return `rgba(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])}, ${alpha})`;
+      }
+
+      function triggerPulse(colorKey = 'aurora') {
+        const pal = PALETTES[colorKey] || PALETTES.aurora;
+        pulseWaves.push({
+          radius: 40,
+          maxRadius: Math.max(width, height) * 0.75,
+          alpha: 0.55,
+          color: [...pal.accent],
+        });
+      }
+
+      function setReactiveState(stateKey) {
+        if (themeMode === 'auto' && PALETTES[stateKey]) {
+          targetKey = stateKey;
+        }
+      }
+
+      function cycleTheme() {
+        const idx = THEME_ORDER.indexOf(themeMode);
+        themeMode = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+        if (themeMode !== 'auto') {
+          targetKey = themeMode;
+        } else {
+          targetKey = 'nebula';
+        }
+        updateThemeUI();
+      }
+
+      function updateThemeUI() {
+        const label = document.getElementById('theme-label');
+        const dot = document.getElementById('theme-dot');
+        if (themeMode === 'auto') {
+          label.textContent = 'AUTO-REACTIVE';
+          dot.style.backgroundColor = '#fbbf24';
+        } else {
+          label.textContent = PALETTES[themeMode].name;
+          dot.style.backgroundColor = PALETTES[themeMode].dot;
+        }
+      }
+
+      function draw() {
+        time += 0.008;
+        const target = PALETTES[targetKey];
+
+        // Smooth color morphing
+        lerpArr(cur.bg1, target.bg1, 0.035);
+        lerpArr(cur.bg2, target.bg2, 0.035);
+        lerpArr(cur.accent, target.accent, 0.04);
+        lerpArr(cur.glow, target.glow, 0.04);
+
+        // 1. Deep Atmospheric Gradient
+        const grad = ctx.createRadialGradient(
+          width * 0.5,
+          height * 0.42,
+          width * 0.05,
+          width * 0.5,
+          height * 0.5,
+          Math.max(width, height) * 0.8
+        );
+        grad.addColorStop(0, rgb(cur.bg2, 1));
+        grad.addColorStop(1, rgb(cur.bg1, 1));
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Soft Nebula Glow Orbs
+        const orbX = width * 0.5 + Math.cos(time * 0.7) * width * 0.14;
+        const orbY = height * 0.45 + Math.sin(time * 0.5) * height * 0.1;
+        const orbGrad = ctx.createRadialGradient(orbX, orbY, 10, orbX, orbY, Math.max(width, height) * 0.42);
+        orbGrad.addColorStop(0, rgb(cur.glow, 0.22));
+        orbGrad.addColorStop(1, rgb(cur.glow, 0));
+        ctx.fillStyle = orbGrad;
+        ctx.fillRect(0, 0, width, height);
+
+        // 3. Orbital Telemetry Rings (Center)
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const baseR = Math.min(width, height) * 0.34;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+
+        // Outer faint ring
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR * 1.28, 0, Math.PI * 2);
+        ctx.strokeStyle = rgb(cur.glow, 0.14);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Rotating dashed habitable-zone ring
+        ctx.save();
+        ctx.rotate(time * 0.25);
+        ctx.beginPath();
+        ctx.setLineDash([6, 12]);
+        ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+        ctx.strokeStyle = rgb(cur.accent, 0.28);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+
+        // Counter-rotating inner ring
+        ctx.save();
+        ctx.rotate(-time * 0.35);
+        ctx.beginPath();
+        ctx.setLineDash([2, 10]);
+        ctx.arc(0, 0, baseR * 0.72, 0, Math.PI * 2);
+        ctx.strokeStyle = rgb(cur.glow, 0.2);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+
+        // 4. Harmonic Pulse Waves (on Goldilocks hit)
+        for (let i = pulseWaves.length - 1; i >= 0; i--) {
+          const w = pulseWaves[i];
+          w.radius += (w.maxRadius - w.radius) * 0.045 + 2.5;
+          w.alpha *= 0.96;
+          ctx.beginPath();
+          ctx.arc(cx, cy, w.radius, 0, Math.PI * 2);
+          ctx.strokeStyle = rgb(w.color, w.alpha);
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+          if (w.alpha < 0.01) pulseWaves.splice(i, 1);
+        }
+
+        // 5. Drifting Thermal Motes / Starfield
+        const mode = target.particleMode;
+        for (const p of particles) {
+          if (mode === 'ember') {
+            p.y -= 0.7 + p.r * 0.25;
+            p.x += Math.sin(time * 2 + p.phase) * 0.35;
+          } else if (mode === 'frost') {
+            p.y += 0.45 + p.r * 0.2;
+            p.x += Math.cos(time * 1.5 + p.phase) * 0.3;
+          } else if (mode === 'aurora') {
+            p.y -= 0.25;
+            p.x += Math.sin(time + p.phase) * 0.45;
+          } else {
+            p.x += p.vx;
+            p.y += p.vy;
+          }
+
+          if (p.x < -10) p.x = width + 10;
+          if (p.x > width + 10) p.x = -10;
+          if (p.y < -10) p.y = height + 10;
+          if (p.y > height + 10) p.y = -10;
+
+          const twinkle = 0.65 + 0.35 * Math.sin(time * 3 + p.phase);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fillStyle = mode === 'ember' || mode === 'aurora'
+            ? rgb(cur.accent, p.alpha * twinkle)
+            : rgb(cur.glow, p.alpha * twinkle);
+          ctx.fill();
+        }
+
+        requestAnimationFrame(draw);
+      }
+
+      window.addEventListener('resize', resize);
+      resize();
+      updateThemeUI();
+
+      return {
+        start: () => requestAnimationFrame(draw),
+        setReactiveState,
+        cycleTheme,
+        triggerPulse,
+      };
+    })();
+
+    /* ============================================================================
+       2. WEB AUDIO API SYNTHESIZER (Zero external audio files)
+    ============================================================================ */
+    const SoundFX = (() => {
+      let ctx = null;
+      let enabled = true;
+
+      function ensureCtx() {
+        if (!ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) ctx = new AudioCtx();
+        }
+        if (ctx && ctx.state === 'suspended') ctx.resume();
+      }
+
+      function playTone(freq, duration = 0.12, type = 'sine', gainVal = 0.08, delay = 0) {
+        if (!enabled) return;
+        try {
+          ensureCtx();
+          if (!ctx) return;
+          const now = ctx.currentTime + delay;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, now);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + duration + 0.02);
+        } catch (e) { /* Ignore audio errors */ }
+      }
+
+      return {
+        toggle() {
+          enabled = !enabled;
+          document.getElementById('sound-icon').textContent = enabled ? '🔊' : '🔇';
+          if (enabled) playTone(523.25, 0.08, 'sine', 0.06);
+        },
+        tick() {
+          playTone(880, 0.04, 'triangle', 0.035);
+        },
+        reject() {
+          playTone(170, 0.14, 'sawtooth', 0.06);
+          playTone(135, 0.16, 'sawtooth', 0.05, 0.07);
+        },
+        goldilocks() {
+          // Lush golden major-9th chord
+          [523.25, 659.25, 783.99, 987.77, 1174.66].forEach((f, i) => {
+            playTone(f, 0.55, 'sine', 0.065, i * 0.045);
+          });
+        },
+        good() {
+          playTone(440, 0.18, 'sine', 0.07, 0);
+          playTone(554.37, 0.25, 'sine', 0.07, 0.07);
+        },
+        extreme() {
+          playTone(310, 0.18, 'triangle', 0.07, 0);
+          playTone(233, 0.28, 'triangle', 0.06, 0.1);
+        },
+        timeout() {
+          playTone(220, 0.2, 'sawtooth', 0.05, 0);
+          playTone(165, 0.35, 'sawtooth', 0.04, 0.12);
+        },
+      };
+    })();
+
+    /* ============================================================================
+       3. RICH, ACCURATE BUILT-IN DATASET (14 REAL RANKED CATEGORIES)
+       Format per item: [Display Name, Factual Value String, [Aliases...]]
+    ============================================================================ */
+    const CATEGORIES = [
+      {
+        id: 'us-states-pop',
+        title: 'US States by Population',
+        prompt: 'Name a US State in the middle by Population',
+        highLabel: '🔥 #1 MOST POPULOUS',
+        lowLabel: '❄️ #50 LEAST POPULOUS',
+        items: [
+          ['California', '39.0M', ['ca', 'cali']],
+          ['Texas', '30.5M', ['tx']],
+          ['Florida', '22.6M', ['fl']],
+          ['New York', '19.6M', ['ny']],
+          ['Pennsylvania', '13.0M', ['pa']],
+          ['Illinois', '12.5M', ['il']],
+          ['Ohio', '11.8M', ['oh']],
+          ['Georgia', '11.0M', ['ga']],
+          ['North Carolina', '10.8M', ['nc']],
+          ['Michigan', '10.0M', ['mi']],
+          ['New Jersey', '9.29M', ['nj']],
+          ['Virginia', '8.72M', ['va']],
+          ['Washington', '7.81M', ['wa']],
+          ['Arizona', '7.43M', ['az']],
+          ['Tennessee', '7.13M', ['tn']],
+          ['Massachusetts', '7.00M', ['ma', 'mass']],
+          ['Indiana', '6.86M', ['in']],
+          ['Missouri', '6.20M', ['mo']],
+          ['Maryland', '6.18M', ['md']],
+          ['Wisconsin', '5.91M', ['wi']],
+          ['Colorado', '5.88M', ['co']],
+          ['Minnesota', '5.74M', ['mn']],
+          ['South Carolina', '5.37M', ['sc']],
+          ['Alabama', '5.11M', ['al']],
+          ['Louisiana', '4.57M', ['la']],
+          ['Kentucky', '4.53M', ['ky']],
+          ['Oregon', '4.23M', ['or']],
+          ['Oklahoma', '4.05M', ['ok']],
+          ['Connecticut', '3.62M', ['ct']],
+          ['Utah', '3.42M', ['ut']],
+          ['Iowa', '3.21M', ['ia']],
+          ['Nevada', '3.19M', ['nv']],
+          ['Arkansas', '3.07M', ['ar']],
+          ['Kansas', '2.94M', ['ks']],
+          ['Mississippi', '2.94M', ['ms']],
+          ['New Mexico', '2.11M', ['nm']],
+          ['Nebraska', '1.98M', ['ne']],
+          ['Idaho', '1.96M', ['id']],
+          ['West Virginia', '1.77M', ['wv']],
+          ['Hawaii', '1.44M', ['hi']],
+          ['New Hampshire', '1.40M', ['nh']],
+          ['Maine', '1.40M', ['me']],
+          ['Montana', '1.13M', ['mt']],
+          ['Rhode Island', '1.10M', ['ri']],
+          ['Delaware', '1.03M', ['de']],
+          ['South Dakota', '919K', ['sd']],
+          ['North Dakota', '784K', ['nd']],
+          ['Alaska', '733K', ['ak']],
+          ['Vermont', '647K', ['vt']],
+          ['Wyoming', '584K', ['wy']],
+        ],
+      },
+      {
+        id: 'us-states-area',
+        title: 'US States by Land Area',
+        prompt: 'Name a US State in the middle by Land Area',
+        highLabel: '🔥 #1 LARGEST AREA',
+        lowLabel: '❄️ #50 SMALLEST AREA',
+        items: [
+          ['Alaska', '570,641 sq mi', ['ak']],
+          ['Texas', '261,232 sq mi', ['tx']],
+          ['California', '155,779 sq mi', ['ca', 'cali']],
+          ['Montana', '145,546 sq mi', ['mt']],
+          ['New Mexico', '121,298 sq mi', ['nm']],
+          ['Arizona', '113,594 sq mi', ['az']],
+          ['Nevada', '109,781 sq mi', ['nv']],
+          ['Colorado', '103,642 sq mi', ['co']],
+          ['Oregon', '95,988 sq mi', ['or']],
+          ['Wyoming', '97,093 sq mi', ['wy']],
+          ['Idaho', '82,643 sq mi', ['id']],
+          ['Utah', '82,170 sq mi', ['ut']],
+          ['Kansas', '81,759 sq mi', ['ks']],
+          ['Minnesota', '79,627 sq mi', ['mn']],
+          ['Nebraska', '76,824 sq mi', ['ne']],
+          ['South Dakota', '75,811 sq mi', ['sd']],
+          ['North Dakota', '69,001 sq mi', ['nd']],
+          ['Missouri', '68,742 sq mi', ['mo']],
+          ['Oklahoma', '68,595 sq mi', ['ok']],
+          ['Washington', '66,456 sq mi', ['wa']],
+          ['Georgia', '57,513 sq mi', ['ga']],
+          ['Michigan', '56,539 sq mi', ['mi']],
+          ['Iowa', '55,857 sq mi', ['ia']],
+          ['Illinois', '55,519 sq mi', ['il']],
+          ['Wisconsin', '54,158 sq mi', ['wi']],
+          ['Florida', '53,625 sq mi', ['fl']],
+          ['Arkansas', '52,035 sq mi', ['ar']],
+          ['Alabama', '50,645 sq mi', ['al']],
+          ['North Carolina', '48,618 sq mi', ['nc']],
+          ['New York', '47,126 sq mi', ['ny']],
+          ['Mississippi', '46,923 sq mi', ['ms']],
+          ['Pennsylvania', '44,743 sq mi', ['pa']],
+          ['Louisiana', '43,204 sq mi', ['la']],
+          ['Tennessee', '41,235 sq mi', ['tn']],
+          ['Ohio', '40,861 sq mi', ['oh']],
+          ['Virginia', '39,490 sq mi', ['va']],
+          ['Kentucky', '39,486 sq mi', ['ky']],
+          ['Indiana', '35,826 sq mi', ['in']],
+          ['Maine', '30,843 sq mi', ['me']],
+          ['South Carolina', '30,061 sq mi', ['sc']],
+          ['West Virginia', '24,038 sq mi', ['wv']],
+          ['Maryland', '9,707 sq mi', ['md']],
+          ['Vermont', '9,217 sq mi', ['vt']],
+          ['New Hampshire', '8,953 sq mi', ['nh']],
+          ['Massachusetts', '7,800 sq mi', ['ma', 'mass']],
+          ['New Jersey', '7,354 sq mi', ['nj']],
+          ['Hawaii', '6,423 sq mi', ['hi']],
+          ['Connecticut', '4,842 sq mi', ['ct']],
+          ['Delaware', '1,949 sq mi', ['de']],
+          ['Rhode Island', '1,034 sq mi', ['ri']],
+        ],
+      },
+      {
+        id: 'us-states-order',
+        title: 'US States by Order of Statehood',
+        prompt: 'Name a US State admitted in the middle of US History',
+        highLabel: '🔥 #1 FIRST (1787)',
+        lowLabel: '❄️ #50 LAST (1959)',
+        items: [
+          ['Delaware', 'Dec 7, 1787', ['de']],
+          ['Pennsylvania', 'Dec 12, 1787', ['pa']],
+          ['New Jersey', 'Dec 18, 1787', ['nj']],
+          ['Georgia', 'Jan 2, 1788', ['ga']],
+          ['Connecticut', 'Jan 9, 1788', ['ct']],
+          ['Massachusetts', 'Feb 6, 1788', ['ma', 'mass']],
+          ['Maryland', 'Apr 28, 1788', ['md']],
+          ['South Carolina', 'May 23, 1788', ['sc']],
+          ['New Hampshire', 'Jun 21, 1788', ['nh']],
+          ['Virginia', 'Jun 25, 1788', ['va']],
+          ['New York', 'Jul 26, 1788', ['ny']],
+          ['North Carolina', 'Nov 21, 1789', ['nc']],
+          ['Rhode Island', 'May 29, 1790', ['ri']],
+          ['Vermont', 'Mar 4, 1791', ['vt']],
+          ['Kentucky', 'Jun 1, 1792', ['ky']],
+          ['Tennessee', 'Jun 1, 1796', ['tn']],
+          ['Ohio', 'Mar 1, 1803', ['oh']],
+          ['Louisiana', 'Apr 30, 1812', ['la']],
+          ['Indiana', 'Dec 11, 1816', ['in']],
+          ['Mississippi', 'Dec 10, 1817', ['ms']],
+          ['Illinois', 'Dec 3, 1818', ['il']],
+          ['Alabama', 'Dec 14, 1819', ['al']],
+          ['Maine', 'Mar 15, 1820', ['me']],
+          ['Missouri', 'Aug 10, 1821', ['mo']],
+          ['Arkansas', 'Jun 15, 1836', ['ar']],
+          ['Michigan', 'Jan 26, 1837', ['mi']],
+          ['Florida', 'Mar 3, 1845', ['fl']],
+          ['Texas', 'Dec 29, 1845', ['tx']],
+          ['Iowa', 'Dec 28, 1846', ['ia']],
+          ['Wisconsin', 'May 29, 1848', ['wi']],
+          ['California', 'Sep 9, 1850', ['ca', 'cali']],
+          ['Minnesota', 'May 11, 1858', ['mn']],
+          ['Oregon', 'Feb 14, 1859', ['or']],
+          ['Kansas', 'Jan 29, 1861', ['ks']],
+          ['West Virginia', 'Jun 20, 1863', ['wv']],
+          ['Nevada', 'Oct 31, 1864', ['nv']],
+          ['Nebraska', 'Mar 1, 1867', ['ne']],
+          ['Colorado', 'Aug 1, 1876', ['co']],
+          ['North Dakota', 'Nov 2, 1889', ['nd']],
+          ['South Dakota', 'Nov 2, 1889', ['sd']],
+          ['Montana', 'Nov 8, 1889', ['mt']],
+          ['Washington', 'Nov 11, 1889', ['wa']],
+          ['Idaho', 'Jul 3, 1890', ['id']],
+          ['Wyoming', 'Jul 10, 1890', ['wy']],
+          ['Utah', 'Jan 4, 1896', ['ut']],
+          ['Oklahoma', 'Nov 16, 1907', ['ok']],
+          ['New Mexico', 'Jan 6, 1912', ['nm']],
+          ['Arizona', 'Feb 14, 1912', ['az']],
+          ['Alaska', 'Jan 3, 1959', ['ak']],
+          ['Hawaii', 'Aug 21, 1959', ['hi']],
+        ],
+      },
+      {
+        id: 'us-presidents',
+        title: 'US Presidents (Chronological)',
+        prompt: 'Name a US President from the middle of the timeline',
+        highLabel: '🔥 #1 WASHINGTON (1789)',
+        lowLabel: '❄️ #47 TRUMP (2025)',
+        items: [
+          ['George Washington', '1789–1797', ['washington']],
+          ['John Adams', '1797–1801', ['adams']],
+          ['Thomas Jefferson', '1801–1809', ['jefferson']],
+          ['James Madison', '1809–1817', ['madison']],
+          ['James Monroe', '1817–1825', ['monroe']],
+          ['John Quincy Adams', '1825–1829', ['quincy adams', 'jqa']],
+          ['Andrew Jackson', '1829–1837', ['jackson']],
+          ['Martin Van Buren', '1837–1841', ['van buren']],
+          ['William Henry Harrison', '1841', ['william harrison']],
+          ['John Tyler', '1841–1845', ['tyler']],
+          ['James K. Polk', '1845–1849', ['polk', 'james polk']],
+          ['Zachary Taylor', '1849–1850', ['taylor']],
+          ['Millard Fillmore', '1850–1853', ['fillmore']],
+          ['Franklin Pierce', '1853–1857', ['pierce']],
+          ['James Buchanan', '1857–1861', ['buchanan']],
+          ['Abraham Lincoln', '1861–1865', ['lincoln', 'abe lincoln']],
+          ['Andrew Johnson', '1865–1869', ['a johnson']],
+          ['Ulysses S. Grant', '1869–1877', ['grant', 'ulysses grant']],
+          ['Rutherford B. Hayes', '1877–1881', ['hayes', 'rutherford hayes']],
+          ['James A. Garfield', '1881', ['garfield', 'james garfield']],
+          ['Chester A. Arthur', '1881–1885', ['arthur', 'chester arthur']],
+          ['Grover Cleveland (1st)', '1885–1889', ['cleveland', 'grover cleveland']],
+          ['Benjamin Harrison', '1889–1893', ['b harrison', 'harrison']],
+          ['Grover Cleveland (2nd)', '1893–1897', ['grover cleveland 2']],
+          ['William McKinley', '1897–1901', ['mckinley']],
+          ['Theodore Roosevelt', '1901–1909', ['teddy roosevelt', 'tr']],
+          ['William Howard Taft', '1909–1913', ['taft', 'william taft']],
+          ['Woodrow Wilson', '1913–1921', ['wilson']],
+          ['Warren G. Harding', '1921–1923', ['harding', 'warren harding']],
+          ['Calvin Coolidge', '1923–1929', ['coolidge']],
+          ['Herbert Hoover', '1929–1933', ['hoover']],
+          ['Franklin D. Roosevelt', '1933–1945', ['fdr', 'franklin roosevelt']],
+          ['Harry S. Truman', '1945–1953', ['truman', 'harry truman']],
+          ['Dwight D. Eisenhower', '1953–1961', ['eisenhower', 'ike']],
+          ['John F. Kennedy', '1961–1963', ['jfk', 'kennedy']],
+          ['Lyndon B. Johnson', '1963–1969', ['lbj', 'lyndon johnson']],
+          ['Richard Nixon', '1969–1974', ['nixon']],
+          ['Gerald Ford', '1974–1977', ['ford']],
+          ['Jimmy Carter', '1977–1981', ['carter']],
+          ['Ronald Reagan', '1981–1989', ['reagan']],
+          ['George H. W. Bush', '1989–1993', ['george hw bush', 'bush sr']],
+          ['Bill Clinton', '1993–2001', ['clinton']],
+          ['George W. Bush', '2001–2009', ['bush', 'george bush', 'dubya']],
+          ['Barack Obama', '2009–2017', ['obama']],
+          ['Donald Trump (1st)', '2017–2021', ['trump', 'donald trump']],
+          ['Joe Biden', '2021–2025', ['biden', 'joseph biden']],
+          ['Donald Trump (2nd)', '2025–Present', ['donald trump 2']],
+        ],
+      },
+      {
+        id: 'countries-pop',
+        title: 'Top 40 Countries by Population',
+        prompt: 'Name a country in the middle of the Top 40 by Population',
+        highLabel: '🔥 #1 INDIA (1.44B)',
+        lowLabel: '❄️ #40 PERU (34M)',
+        items: [
+          ['India', '1.44B', []],
+          ['China', '1.41B', ['prc']],
+          ['United States', '335M', ['usa', 'us', 'america']],
+          ['Indonesia', '279M', []],
+          ['Pakistan', '245M', []],
+          ['Nigeria', '229M', []],
+          ['Brazil', '217M', []],
+          ['Bangladesh', '174M', []],
+          ['Russia', '144M', ['russian federation']],
+          ['Ethiopia', '129M', []],
+          ['Mexico', '129M', []],
+          ['Japan', '123M', []],
+          ['Philippines', '119M', []],
+          ['Egypt', '114M', []],
+          ['DR Congo', '105M', ['drc', 'democratic republic of the congo', 'congo']],
+          ['Vietnam', '99.5M', ['viet nam']],
+          ['Iran', '89.8M', []],
+          ['Turkey', '86.2M', ['turkiye']],
+          ['Germany', '83.3M', []],
+          ['Thailand', '71.8M', []],
+          ['United Kingdom', '67.9M', ['uk', 'britain', 'great britain', 'england']],
+          ['Tanzania', '69.4M', []],
+          ['France', '64.8M', []],
+          ['South Africa', '60.9M', []],
+          ['Italy', '58.8M', []],
+          ['Kenya', '56.2M', []],
+          ['Myanmar', '54.9M', ['burma']],
+          ['Colombia', '52.3M', []],
+          ['South Korea', '51.7M', ['korea', 'republic of korea']],
+          ['Uganda', '49.9M', []],
+          ['Sudan', '49.3M', []],
+          ['Spain', '47.5M', []],
+          ['Argentina', '46.0M', []],
+          ['Algeria', '46.2M', []],
+          ['Iraq', '46.5M', []],
+          ['Afghanistan', '43.3M', []],
+          ['Poland', '40.2M', []],
+          ['Canada', '39.1M', []],
+          ['Morocco', '38.2M', []],
+          ['Peru', '34.6M', []],
+        ],
+      },
+      {
+        id: 'countries-area',
+        title: 'Top 40 Countries by Land Area',
+        prompt: 'Name a country in the middle of the Top 40 by Land Area',
+        highLabel: '🔥 #1 RUSSIA (17.1M km²)',
+        lowLabel: '❄️ #40 ZIMBABWE (391K km²)',
+        items: [
+          ['Russia', '17.1M km²', []],
+          ['Canada', '9.98M km²', []],
+          ['China', '9.60M km²', []],
+          ['United States', '9.53M km²', ['usa', 'us', 'america']],
+          ['Brazil', '8.52M km²', []],
+          ['Australia', '7.69M km²', []],
+          ['India', '3.29M km²', []],
+          ['Argentina', '2.78M km²', []],
+          ['Kazakhstan', '2.72M km²', []],
+          ['Algeria', '2.38M km²', []],
+          ['DR Congo', '2.34M km²', ['drc', 'congo']],
+          ['Saudi Arabia', '2.15M km²', []],
+          ['Mexico', '1.96M km²', []],
+          ['Indonesia', '1.90M km²', []],
+          ['Sudan', '1.86M km²', []],
+          ['Libya', '1.76M km²', []],
+          ['Iran', '1.65M km²', []],
+          ['Mongolia', '1.56M km²', []],
+          ['Peru', '1.29M km²', []],
+          ['Chad', '1.28M km²', []],
+          ['Niger', '1.27M km²', []],
+          ['Angola', '1.25M km²', []],
+          ['Mali', '1.24M km²', []],
+          ['South Africa', '1.22M km²', []],
+          ['Colombia', '1.14M km²', []],
+          ['Ethiopia', '1.10M km²', []],
+          ['Bolivia', '1.10M km²', []],
+          ['Mauritania', '1.03M km²', []],
+          ['Egypt', '1.00M km²', []],
+          ['Tanzania', '947K km²', []],
+          ['Nigeria', '924K km²', []],
+          ['Venezuela', '916K km²', []],
+          ['Pakistan', '881K km²', []],
+          ['Namibia', '826K km²', []],
+          ['Mozambique', '802K km²', []],
+          ['Turkey', '784K km²', ['turkiye']],
+          ['Chile', '756K km²', []],
+          ['Zambia', '753K km²', []],
+          ['Myanmar', '677K km²', ['burma']],
+          ['Afghanistan', '652K km²', []],
+        ],
+      },
+      {
+        id: 'us-cities-pop',
+        title: 'Top 40 US Cities by Population',
+        prompt: 'Name a US City in the middle of the Top 40 by Population',
+        highLabel: '🔥 #1 NEW YORK (8.3M)',
+        lowLabel: '❄️ #40 RALEIGH (482K)',
+        items: [
+          ['New York', '8.26M', ['nyc', 'new york city']],
+          ['Los Angeles', '3.82M', ['la']],
+          ['Chicago', '2.66M', []],
+          ['Houston', '2.31M', []],
+          ['Phoenix', '1.65M', []],
+          ['Philadelphia', '1.55M', ['philly']],
+          ['San Antonio', '1.50M', []],
+          ['San Diego', '1.39M', []],
+          ['Dallas', '1.30M', []],
+          ['Jacksonville', '985K', ['jax']],
+          ['Austin', '980K', []],
+          ['Fort Worth', '978K', []],
+          ['San Jose', '970K', []],
+          ['Columbus', '913K', []],
+          ['Charlotte', '911K', []],
+          ['Indianapolis', '879K', ['indy']],
+          ['San Francisco', '809K', ['sf']],
+          ['Seattle', '755K', []],
+          ['Denver', '717K', []],
+          ['Oklahoma City', '703K', ['okc']],
+          ['Nashville', '688K', []],
+          ['Washington', '679K', ['dc', 'washington dc']],
+          ['El Paso', '679K', []],
+          ['Las Vegas', '661K', ['vegas']],
+          ['Boston', '654K', []],
+          ['Detroit', '633K', []],
+          ['Portland', '630K', []],
+          ['Louisville', '623K', []],
+          ['Memphis', '619K', []],
+          ['Baltimore', '565K', []],
+          ['Milwaukee', '561K', []],
+          ['Albuquerque', '560K', ['abq']],
+          ['Tucson', '547K', []],
+          ['Fresno', '546K', []],
+          ['Sacramento', '526K', []],
+          ['Mesa', '512K', []],
+          ['Atlanta', '511K', ['atl']],
+          ['Kansas City', '510K', ['kc']],
+          ['Colorado Springs', '489K', []],
+          ['Raleigh', '482K', []],
+        ],
+      },
+      {
+        id: 'periodic-table-50',
+        title: 'First 50 Elements (Periodic Table)',
+        prompt: 'Name a Chemical Element in the middle of the first 50',
+        highLabel: '🔥 #1 HYDROGEN (H)',
+        lowLabel: '❄️ #50 TIN (Sn)',
+        items: [
+          ['Hydrogen', 'Atomic #1 (H)', ['h']],
+          ['Helium', 'Atomic #2 (He)', ['he']],
+          ['Lithium', 'Atomic #3 (Li)', ['li']],
+          ['Beryllium', 'Atomic #4 (Be)', ['be']],
+          ['Boron', 'Atomic #5 (B)', ['b']],
+          ['Carbon', 'Atomic #6 (C)', ['c']],
+          ['Nitrogen', 'Atomic #7 (N)', ['n']],
+          ['Oxygen', 'Atomic #8 (O)', ['o']],
+          ['Fluorine', 'Atomic #9 (F)', ['f']],
+          ['Neon', 'Atomic #10 (Ne)', ['ne']],
+          ['Sodium', 'Atomic #11 (Na)', ['na']],
+          ['Magnesium', 'Atomic #12 (Mg)', ['mg']],
+          ['Aluminum', 'Atomic #13 (Al)', ['al', 'aluminium']],
+          ['Silicon', 'Atomic #14 (Si)', ['si']],
+          ['Phosphorus', 'Atomic #15 (P)', ['p']],
+          ['Sulfur', 'Atomic #16 (S)', ['s', 'sulphur']],
+          ['Chlorine', 'Atomic #17 (Cl)', ['cl']],
+          ['Argon', 'Atomic #18 (Ar)', ['ar']],
+          ['Potassium', 'Atomic #19 (K)', ['k']],
+          ['Calcium', 'Atomic #20 (Ca)', ['ca']],
+          ['Scandium', 'Atomic #21 (Sc)', ['sc']],
+          ['Titanium', 'Atomic #22 (Ti)', ['ti']],
+          ['Vanadium', 'Atomic #23 (V)', ['v']],
+          ['Chromium', 'Atomic #24 (Cr)', ['cr']],
+          ['Manganese', 'Atomic #25 (Mn)', ['mn']],
+          ['Iron', 'Atomic #26 (Fe)', ['fe']],
+          ['Cobalt', 'Atomic #27 (Co)', ['co']],
+          ['Nickel', 'Atomic #28 (Ni)', ['ni']],
+          ['Copper', 'Atomic #29 (Cu)', ['cu']],
+          ['Zinc', 'Atomic #30 (Zn)', ['zn']],
+          ['Gallium', 'Atomic #31 (Ga)', ['ga']],
+          ['Germanium', 'Atomic #32 (Ge)', ['ge']],
+          ['Arsenic', 'Atomic #33 (As)', ['as']],
+          ['Selenium', 'Atomic #34 (Se)', ['se']],
+          ['Bromine', 'Atomic #35 (Br)', ['br']],
+          ['Krypton', 'Atomic #36 (Kr)', ['kr']],
+          ['Rubidium', 'Atomic #37 (Rb)', ['rb']],
+          ['Strontium', 'Atomic #38 (Sr)', ['sr']],
+          ['Yttrium', 'Atomic #39 (Y)', ['y']],
+          ['Zirconium', 'Atomic #40 (Zr)', ['zr']],
+          ['Niobium', 'Atomic #41 (Nb)', ['nb']],
+          ['Molybdenum', 'Atomic #42 (Mo)', ['mo']],
+          ['Technetium', 'Atomic #43 (Tc)', ['tc']],
+          ['Ruthenium', 'Atomic #44 (Ru)', ['ru']],
+          ['Rhodium', 'Atomic #45 (Rh)', ['rh']],
+          ['Palladium', 'Atomic #46 (Pd)', ['pd']],
+          ['Silver', 'Atomic #47 (Ag)', ['ag']],
+          ['Cadmium', 'Atomic #48 (Cd)', ['cd']],
+          ['Indium', 'Atomic #49 (In)', ['in']],
+          ['Tin', 'Atomic #50 (Sn)', ['sn']],
+        ],
+      },
+      {
+        id: 'languages-spoken',
+        title: 'Top 30 Most Spoken Languages',
+        prompt: 'Name a Language in the middle of the Top 30 Most Spoken',
+        highLabel: '🔥 #1 ENGLISH (1.5B)',
+        lowLabel: '❄️ #30 POLISH (45M)',
+        items: [
+          ['English', '1.52B speakers', []],
+          ['Mandarin Chinese', '1.14B speakers', ['mandarin', 'chinese']],
+          ['Hindi', '609M speakers', []],
+          ['Spanish', '560M speakers', []],
+          ['French', '312M speakers', []],
+          ['Arabic', '332M speakers', ['standard arabic']],
+          ['Bengali', '278M speakers', ['bangla']],
+          ['Portuguese', '264M speakers', []],
+          ['Russian', '255M speakers', []],
+          ['Urdu', '238M speakers', []],
+          ['Indonesian', '199M speakers', ['bahasa indonesia']],
+          ['German', '134M speakers', []],
+          ['Japanese', '123M speakers', []],
+          ['Swahili', '87M speakers', []],
+          ['Marathi', '99M speakers', []],
+          ['Telugu', '96M speakers', []],
+          ['Turkish', '90M speakers', []],
+          ['Tamil', '87M speakers', []],
+          ['Cantonese', '86M speakers', ['yue']],
+          ['Vietnamese', '86M speakers', []],
+          ['Tagalog', '83M speakers', ['filipino']],
+          ['Korean', '81M speakers', []],
+          ['Persian', '78M speakers', ['farsi']],
+          ['Hausa', '79M speakers', []],
+          ['Javanese', '68M speakers', []],
+          ['Italian', '67M speakers', []],
+          ['Gujarati', '62M speakers', []],
+          ['Thai', '61M speakers', []],
+          ['Amharic', '57M speakers', []],
+          ['Polish', '45M speakers', []],
+        ],
+      },
+      {
+        id: 'animals-speed',
+        title: '30 Iconic Animals by Top Speed',
+        prompt: 'Name an Animal in the middle of this 30-animal Speed list',
+        highLabel: '🔥 #1 PEREGRINE FALCON (240 mph)',
+        lowLabel: '❄️ #30 GARDEN SNAIL (0.03 mph)',
+        items: [
+          ['Peregrine Falcon', '240 mph', ['falcon']],
+          ['Golden Eagle', '150 mph', ['eagle']],
+          ['Cheetah', '70 mph', []],
+          ['Sailfish', '68 mph', []],
+          ['Pronghorn', '55 mph', ['pronghorn antelope']],
+          ['Springbok', '55 mph', []],
+          ['Quarter Horse', '55 mph', ['horse']],
+          ['Lion', '50 mph', []],
+          ['Wildebeest', '50 mph', []],
+          ['Greyhound', '45 mph', ['dog']],
+          ['Ostrich', '43 mph', []],
+          ['Kangaroo', '44 mph', []],
+          ['Hummingbird', '45 mph', []],
+          ['Tiger', '40 mph', []],
+          ['Zebra', '40 mph', []],
+          ['Wolf', '38 mph', ['gray wolf']],
+          ['Giraffe', '35 mph', []],
+          ['Grizzly Bear', '35 mph', ['bear']],
+          ['Dolphin', '37 mph', ['bottlenose dolphin']],
+          ['Moose', '35 mph', []],
+          ['Bison', '35 mph', ['buffalo']],
+          ['Elephant', '25 mph', ['african elephant']],
+          ['Hippopotamus', '19 mph', ['hippo']],
+          ['Polar Bear', '25 mph', []],
+          ['Cheetah Cub / Human (Usain Bolt)', '27 mph', ['human', 'usain bolt']],
+          ['Komodo Dragon', '12 mph', []],
+          ['Squirrel', '12 mph', []],
+          ['Penguin', '6 mph', ['emperor penguin']],
+          ['Three-Toed Sloth', '0.15 mph', ['sloth']],
+          ['Garden Snail', '0.03 mph', ['snail']],
+        ],
+      },
+      {
+        id: 'dog-breeds-weight',
+        title: '30 Dog Breeds by Average Weight',
+        prompt: 'Name a Dog Breed in the middle by Average Adult Weight',
+        highLabel: '🔥 #1 ENGLISH MASTIFF (180 lbs)',
+        lowLabel: '❄️ #30 CHIHUAHUA (5 lbs)',
+        items: [
+          ['English Mastiff', '180 lbs', ['mastiff']],
+          ['Saint Bernard', '150 lbs', ['st bernard']],
+          ['Great Dane', '145 lbs', []],
+          ['Irish Wolfhound', '130 lbs', ['wolfhound']],
+          ['Newfoundland', '125 lbs', ['newfie']],
+          ['Great Pyrenees', '110 lbs', ['pyrenees']],
+          ['Rottweiler', '105 lbs', ['rottie']],
+          ['Bernese Mountain Dog', '95 lbs', ['bernese']],
+          ['Alaskan Malamute', '85 lbs', ['malamute']],
+          ['Doberman Pinscher', '80 lbs', ['doberman']],
+          ['German Shepherd', '75 lbs', ['gsd']],
+          ['Golden Retriever', '70 lbs', ['golden']],
+          ['Labrador Retriever', '70 lbs', ['lab', 'labrador']],
+          ['Boxer', '65 lbs', []],
+          ['Dalmatian', '55 lbs', []],
+          ['Standard Poodle', '55 lbs', ['poodle']],
+          ['Siberian Husky', '50 lbs', ['husky']],
+          ['Australian Shepherd', '50 lbs', ['aussie']],
+          ['Bulldog', '45 lbs', ['english bulldog']],
+          ['Border Collie', '40 lbs', ['collie']],
+          ['Whippet', '32 lbs', []],
+          ['Pembroke Welsh Corgi', '28 lbs', ['corgi']],
+          ['French Bulldog', '24 lbs', ['frenchie']],
+          ['Beagle', '23 lbs', []],
+          ['Cocker Spaniel', '25 lbs', ['spaniel']],
+          ['Dachshund', '20 lbs', ['wiener dog']],
+          ['Pug', '16 lbs', []],
+          ['Shih Tzu', '12 lbs', []],
+          ['Pomeranian', '6 lbs', ['pom']],
+          ['Chihuahua', '5 lbs', []],
+        ],
+      },
+      {
+        id: 'movies-box-office',
+        title: 'Top 30 Highest-Grossing Movies',
+        prompt: 'Name a Movie in the middle of the Top 30 Box Office All-Time',
+        highLabel: '🔥 #1 AVATAR ($2.92B)',
+        lowLabel: '❄️ #30 JURASSIC PARK ($1.11B)',
+        items: [
+          ['Avatar', '$2.92B', []],
+          ['Avengers: Endgame', '$2.80B', ['endgame']],
+          ['Avatar: The Way of Water', '$2.32B', ['avatar 2', 'way of water']],
+          ['Titanic', '$2.26B', []],
+          ['Star Wars: The Force Awakens', '$2.07B', ['force awakens']],
+          ['Avengers: Infinity War', '$2.05B', ['infinity war']],
+          ['Spider-Man: No Way Home', '$1.92B', ['no way home']],
+          ['Inside Out 2', '$1.70B', []],
+          ['Jurassic World', '$1.67B', []],
+          ['The Lion King (2019)', '$1.66B', ['lion king']],
+          ['The Avengers', '$1.52B', ['avengers']],
+          ['Furious 7', '$1.52B', ['fast 7']],
+          ['Top Gun: Maverick', '$1.50B', ['top gun 2', 'maverick']],
+          ['Frozen II', '$1.45B', ['frozen 2']],
+          ['Barbie', '$1.45B', []],
+          ['Avengers: Age of Ultron', '$1.40B', ['age of ultron']],
+          ['The Super Mario Bros. Movie', '$1.36B', ['mario', 'super mario']],
+          ['Black Panther', '$1.35B', []],
+          ['Harry Potter and the Deathly Hallows Part 2', '$1.34B', ['deathly hallows 2', 'harry potter 8']],
+          ['Deadpool & Wolverine', '$1.34B', ['deadpool 3']],
+          ['Star Wars: The Last Jedi', '$1.33B', ['last jedi']],
+          ['Jurassic World: Fallen Kingdom', '$1.31B', ['fallen kingdom']],
+          ['Frozen', '$1.28B', []],
+          ['Beauty and the Beast (2017)', '$1.27B', ['beauty and the beast']],
+          ['Incredibles 2', '$1.24B', ['the incredibles 2']],
+          ['The Fate of the Furious', '$1.24B', ['fast 8']],
+          ['Iron Man 3', '$1.21B', []],
+          ['Minions', '$1.16B', []],
+          ['Captain America: Civil War', '$1.15B', ['civil war']],
+          ['Jurassic Park', '$1.11B', []],
+        ],
+      },
+      {
+        id: 'foods-calories',
+        title: '30 Common Foods by Calories / 100g',
+        prompt: 'Name a Food in the middle by Calories per 100g',
+        highLabel: '🔥 #1 OLIVE OIL (884 kcal)',
+        lowLabel: '❄️ #30 CELERY (14 kcal)',
+        items: [
+          ['Olive Oil', '884 kcal', ['oil']],
+          ['Butter', '717 kcal', []],
+          ['Walnuts', '654 kcal', ['walnut']],
+          ['Peanut Butter', '588 kcal', []],
+          ['Almonds', '579 kcal', ['almond']],
+          ['Dark Chocolate', '546 kcal', ['chocolate']],
+          ['Potato Chips', '536 kcal', ['chips']],
+          ['Bacon', '541 kcal', []],
+          ['Cheddar Cheese', '403 kcal', ['cheese', 'cheddar']],
+          ['Oats', '389 kcal', ['oatmeal']],
+          ['Honey', '304 kcal', []],
+          ['White Bread', '265 kcal', ['bread']],
+          ['Pizza', '266 kcal', []],
+          ['Salmon', '208 kcal', []],
+          ['Chicken Breast', '165 kcal', ['chicken']],
+          ['Avocado', '160 kcal', []],
+          ['Egg', '155 kcal', ['eggs', 'boiled egg']],
+          ['White Rice (Cooked)', '130 kcal', ['rice', 'white rice']],
+          ['Banana', '89 kcal', []],
+          ['Potato (Boiled)', '87 kcal', ['potato', 'potatoes']],
+          ['Greek Yogurt', '59 kcal', ['yogurt']],
+          ['Whole Milk', '61 kcal', ['milk']],
+          ['Grapes', '69 kcal', ['grape']],
+          ['Apple', '52 kcal', []],
+          ['Orange', '47 kcal', []],
+          ['Carrots', '41 kcal', ['carrot']],
+          ['Broccoli', '34 kcal', []],
+          ['Strawberries', '32 kcal', ['strawberry']],
+          ['Watermelon', '30 kcal', []],
+          ['Celery', '14 kcal', ['cucumber']],
+        ],
+      },
+      {
+        id: 'world-cities-lat',
+        title: '30 Major World Cities (North to South)',
+        prompt: 'Name a World City in the middle by Latitude (North → South)',
+        highLabel: '🔥 #1 REYKJAVIK (64.1° N)',
+        lowLabel: '❄️ #30 AUCKLAND (36.8° S)',
+        items: [
+          ['Reykjavik', '64.1° N', []],
+          ['Helsinki', '60.2° N', []],
+          ['Oslo', '59.9° N', []],
+          ['Stockholm', '59.3° N', []],
+          ['Moscow', '55.8° N', []],
+          ['Berlin', '52.5° N', []],
+          ['London', '51.5° N', []],
+          ['Paris', '48.9° N', []],
+          ['Toronto', '43.7° N', []],
+          ['Rome', '41.9° N', []],
+          ['Istanbul', '41.0° N', []],
+          ['New York', '40.7° N', ['nyc']],
+          ['Madrid', '40.4° N', []],
+          ['Beijing', '39.9° N', []],
+          ['Seoul', '37.6° N', []],
+          ['Tokyo', '35.7° N', []],
+          ['Los Angeles', '34.1° N', ['la']],
+          ['Cairo', '30.0° N', []],
+          ['New Delhi', '28.6° N', ['delhi']],
+          ['Dubai', '25.2° N', []],
+          ['Mexico City', '19.4° N', ['cdmx']],
+          ['Mumbai', '19.1° N', ['bombay']],
+          ['Bangkok', '13.8° N', []],
+          ['Lagos', '6.5° N', []],
+          ['Singapore', '1.3° N', []],
+          ['Nairobi', '1.3° S', []],
+          ['Lima', '12.0° S', []],
+          ['Rio de Janeiro', '22.9° S', ['rio']],
+          ['Sydney', '33.9° S', []],
+          ['Auckland', '36.8° S', []],
+        ],
+      },
+    ];
+
+    /* ============================================================================
+       4. MATCHING ENGINE (Normalized + Aliases + Levenshtein Tolerance)
+    ============================================================================ */
+    function normalizeStr(str) {
+      return str
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9\s]/g, '')
+        .replace(/^(the|a|an)\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function levenshtein(a, b) {
+      const m = a.length;
+      const n = b.length;
+      if (m === 0) return n;
+      if (n === 0) return m;
+      const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+      for (let i = 0; i <= m; i++) dp[i][0] = i;
+      for (let j = 0; j <= n; j++) dp[0][j] = j;
+      for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        }
+      }
+      return dp[m][n];
+    }
+
+    function findMatch(query, category) {
+      const q = normalizeStr(query);
+      if (!q) return null;
+
+      // 1. Exact match on name or alias
+      for (let i = 0; i < category.items.length; i++) {
+        const [name, , aliases] = category.items[i];
+        if (normalizeStr(name) === q) return i;
+        for (const al of aliases) {
+          if (normalizeStr(al) === q) return i;
+        }
+      }
+
+      // 2. Fuzzy Levenshtein match
+      if (q.length < 4) return null;
+      const maxDist = q.length >= 7 ? 2 : 1;
+      let bestIdx = -1;
+      let bestDist = maxDist + 1;
+
+      for (let i = 0; i < category.items.length; i++) {
+        const [name, , aliases] = category.items[i];
+        const candidates = [name, ...aliases];
+        for (const cand of candidates) {
+          const nc = normalizeStr(cand);
+          if (Math.abs(nc.length - q.length) > maxDist) continue;
+          const d = levenshtein(q, nc);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+      }
+
+      return bestDist <= maxDist ? bestIdx : null;
+    }
+
+    /* ============================================================================
+       5. DAILY SEEDING & STORAGE
+    ============================================================================ */
+    const EPOCH_DATE = new Date(2026, 0, 1); // Jan 1, 2026
+    function getTodayKey() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function getDailyNumber() {
+      const now = new Date();
+      const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const diffDays = Math.floor((todayMidnight - EPOCH_DATE) / (1000 * 60 * 60 * 24));
+      return Math.max(1, diffDays + 1);
+    }
+
+    function seededRandom(seedStr) {
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < seedStr.length; i++) {
+        h ^= seedStr.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return function () {
+        h += 0x6d2b79f5;
+        let t = Math.imul(h ^ (h >>> 15), 1 | h);
+        t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function getDailyCategories() {
+      const rng = seededRandom('GOLDILOCKS-' + getTodayKey());
+      const pool = [...CATEGORIES];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      return pool.slice(0, 7);
+    }
+
+    const STORAGE_KEY = 'goldilocks_telemetry_v1';
+    function loadStats() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return {
+        streak: 0,
+        lastDailyDate: null,
+        bestDaily: null,
+        bestEndless: null,
+        todayDailyResult: null,
+      };
+    }
+
+    function saveStats(stats) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+      } catch (e) {}
+    }
+
+    /* ============================================================================
+       6. GAME STATE & CONTROLLER
+    ============================================================================ */
+    const Game = {
+      mode: 'daily', // 'daily' | 'endless'
+      queue: [],
+      roundIdx: 0,
+      score: 0,
+      shields: 3,
+      history: [],
+      timerRemaining: 25,
+      timerInterval: null,
+      lastTickSec: 25,
+      screen: 'title',
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showScreen(name) {
+      Game.screen = name;
+      ['title', 'play', 'reveal', 'summary'].forEach((s) => {
+        $('screen-' + s).classList.toggle('hidden', s !== name);
+      });
+
+      const inRun = name === 'play' || name === 'reveal';
+      $('hud-score-pill').classList.toggle('hidden', !inRun);
+      $('hud-score-pill').classList.toggle('flex', inRun);
+      $('hud-shields-pill').classList.toggle('hidden', !(inRun && Game.mode === 'endless'));
+      $('hud-shields-pill').classList.toggle('flex', inRun && Game.mode === 'endless');
+    }
+
+    function updateHUD() {
+      $('hud-run-tag').textContent = Game.mode === 'endless' && Game.screen !== 'title'
+        ? 'ENDLESS ORBIT'
+        : `DAILY #${getDailyNumber()}`;
+      $('hud-score-val').textContent = Game.score;
+      $('hud-score-max').textContent = Game.mode === 'daily' ? '/ 700' : 'PTS';
+      $('hud-shields-icons').textContent = '🛡️'.repeat(Math.max(0, Game.shields)) || '—';
+    }
+
+    function refreshTitleStats() {
+      const stats = loadStats();
+      $('stat-streak').textContent = stats.streak || 0;
+      $('stat-best-daily').textContent = stats.bestDaily !== null ? `${stats.bestDaily}` : '—';
+      $('stat-best-endless').textContent = stats.bestEndless !== null ? `${stats.bestEndless}` : '—';
+
+      const today = getTodayKey();
+      const badge = $('daily-status-badge');
+      if (stats.lastDailyDate === today && stats.todayDailyResult) {
+        badge.textContent = `DONE: ${stats.todayDailyResult.score}/700`;
+        badge.className = 'font-mono text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40';
+      } else {
+        badge.textContent = '7 PROMPTS';
+        badge.className = 'font-mono text-[10px] px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 border border-emerald-400/30';
+      }
+    }
+
+    function startMode(mode) {
+      const stats = loadStats();
+      if (mode === 'daily' && stats.lastDailyDate === getTodayKey() && stats.todayDailyResult) {
+        // Show today's completed Mission Debrief
+        Game.mode = 'daily';
+        Game.score = stats.todayDailyResult.score;
+        Game.history = stats.todayDailyResult.history;
+        updateHUD();
+        renderSummary();
+        return;
+      }
+
+      Game.mode = mode;
+      Game.roundIdx = 0;
+      Game.score = 0;
+      Game.shields = 3;
+      Game.history = [];
+
+      if (mode === 'daily') {
+        Game.queue = getDailyCategories();
+      } else {
+        Game.queue = shuffleArray([...CATEGORIES]);
+      }
+
+      CanvasBG.setReactiveState('nebula');
+      updateHUD();
+      loadRound();
+    }
+
+    function shuffleArray(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    function loadRound() {
+      if (Game.mode === 'endless' && Game.roundIdx >= Game.queue.length) {
+        Game.queue = Game.queue.concat(shuffleArray([...CATEGORIES]));
+      }
+
+      const cat = Game.queue[Game.roundIdx];
+      const n = cat.items.length;
+      const medLow = Math.floor((n + 1) / 2);
+      const medHigh = Math.ceil((n + 1) / 2);
+
+      $('play-round-tag').textContent = Game.mode === 'daily'
+        ? `PROMPT ${Game.roundIdx + 1} / 7`
+        : `ORBIT #${Game.roundIdx + 1}`;
+      $('play-list-size').textContent = `N = ${n} ENTRIES`;
+      $('play-category-label').textContent = `CATEGORY // ${cat.title.toUpperCase()}`;
+      $('play-prompt-text').textContent = cat.prompt;
+      $('play-high-hint').textContent = cat.highLabel;
+      $('play-low-hint').textContent = cat.lowLabel;
+      $('play-target-hint').textContent = medLow === medHigh
+        ? `🎯 TARGET: #${medLow}`
+        : `🎯 TARGET: #${medLow}–#${medHigh}`;
+
+      const input = $('answer-input');
+      input.value = '';
+      $('reject-toast').style.opacity = '0';
+
+      CanvasBG.setReactiveState('nebula');
+      showScreen('play');
+      updateHUD();
+      setTimeout(() => input.focus(), 60);
+
+      startTimer();
+    }
+
+    function startTimer() {
+      stopTimer();
+      const DURATION = 25.0;
+      const startTime = performance.now();
+      Game.timerRemaining = DURATION;
+      Game.lastTickSec = 25;
+
+      const bar = $('play-timer-bar');
+      const text = $('play-timer-text');
+
+      Game.timerInterval = setInterval(() => {
+        const elapsed = (performance.now() - startTime) / 1000;
+        const rem = Math.max(0, DURATION - elapsed);
+        Game.timerRemaining = rem;
+
+        text.textContent = rem.toFixed(1) + 's';
+        const pct = (rem / DURATION) * 100;
+        bar.style.width = pct + '%';
+
+        if (rem <= 5) {
+          bar.className = 'h-full bg-gradient-to-r from-rose-500 to-orange-400';
+          text.className = 'text-sm font-bold text-rose-400 tabular-nums';
+          const sec = Math.ceil(rem);
+          if (sec < Game.lastTickSec && sec > 0) {
+            Game.lastTickSec = sec;
+            SoundFX.tick();
+          }
+        } else if (rem <= 12) {
+          bar.className = 'h-full bg-gradient-to-r from-amber-400 to-orange-400';
+          text.className = 'text-sm font-bold text-amber-300 tabular-nums';
+        } else {
+          bar.className = 'h-full bg-gradient-to-r from-emerald-400 via-amber-300 to-amber-400';
+          text.className = 'text-sm font-bold text-amber-300 tabular-nums';
+        }
+
+        if (rem <= 0) {
+          stopTimer();
+          handleMiss(true);
+        }
+      }, 50);
+    }
+
+    function stopTimer() {
+      if (Game.timerInterval) {
+        clearInterval(Game.timerInterval);
+        Game.timerInterval = null;
+      }
+    }
+
+    function scoreGuess(rank, n) {
+      const median = (n + 1) / 2;
+      const dist = Math.abs(rank - median) / (n / 2);
+      const isHot = rank < median;
+
+      if (dist <= 0.08) {
+        return {
+          points: 100,
+          tier: '✨ GOLDILOCKS',
+          direction: 'JUST RIGHT',
+          emoji: '✨',
+          badgeClass: 'bg-amber-400/20 text-amber-300 border-amber-400/50',
+          dirClass: 'text-amber-300',
+          bgState: 'aurora',
+        };
+      }
+      if (dist <= 0.18) {
+        return {
+          points: 85,
+          tier: '🟢 SWEET SPOT',
+          direction: isHot ? 'SLIGHTLY WARM' : 'SLIGHTLY COOL',
+          emoji: '🟢',
+          badgeClass: 'bg-emerald-400/20 text-emerald-300 border-emerald-400/40',
+          dirClass: 'text-emerald-300',
+          bgState: 'aurora',
+        };
+      }
+      if (dist <= 0.34) {
+        return {
+          points: 60,
+          tier: '🟡 BALANCED',
+          direction: isHot ? 'WARM DRIFT' : 'COOL DRIFT',
+          emoji: '🟡',
+          badgeClass: 'bg-yellow-400/20 text-yellow-300 border-yellow-400/40',
+          dirClass: 'text-yellow-300',
+          bgState: 'nebula',
+        };
+      }
+      if (dist <= 0.55) {
+        return {
+          points: 30,
+          tier: isHot ? '🟠 DRIFTING HOT' : '🔵 DRIFTING COLD',
+          direction: isHot ? 'TOO HOT' : 'TOO COLD',
+          emoji: isHot ? '🟠' : '🔵',
+          badgeClass: isHot
+            ? 'bg-orange-400/20 text-orange-300 border-orange-400/40'
+            : 'bg-sky-400/20 text-sky-300 border-sky-400/40',
+          dirClass: isHot ? 'text-orange-300' : 'text-sky-300',
+          bgState: isHot ? 'hot' : 'cold',
+        };
+      }
+      return {
+        points: 10,
+        tier: isHot ? '🔥 SCORCHING' : '❄️ FREEZING',
+        direction: isHot ? 'WAY TOO HOT' : 'WAY TOO COLD',
+        emoji: isHot ? '🔥' : '❄️',
+        badgeClass: isHot
+          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+          : 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+        dirClass: isHot ? 'text-rose-400' : 'text-sky-400',
+        bgState: isHot ? 'hot' : 'cold',
+      };
+    }
+
+    function handleSubmit(e) {
+      e.preventDefault();
+      if (Game.screen !== 'play') return;
+
+      const input = $('answer-input');
+      const cat = Game.queue[Game.roundIdx];
+      const matchIdx = findMatch(input.value, cat);
+
+      if (matchIdx === null) {
+        SoundFX.reject();
+        const wrap = $('input-wrapper');
+        wrap.classList.remove('animate-shake');
+        void wrap.offsetWidth;
+        wrap.classList.add('animate-shake');
+        $('reject-toast').style.opacity = '1';
+        setTimeout(() => {
+          $('reject-toast').style.opacity = '0';
+        }, 1600);
+        return;
+      }
+
+      stopTimer();
+      const rank = matchIdx + 1;
+      const n = cat.items.length;
+      const [itemName, itemVal] = cat.items[matchIdx];
+      const res = scoreGuess(rank, n);
+
+      Game.score += res.points;
+
+      let shieldRestored = false;
+      if (Game.mode === 'endless' && res.points === 100 && Game.shields < 3) {
+        Game.shields++;
+        shieldRestored = true;
+      }
+
+      if (res.points === 100) {
+        SoundFX.goldilocks();
+        CanvasBG.triggerPulse('aurora');
+      } else if (res.points >= 60) {
+        SoundFX.good();
+      } else {
+        SoundFX.extreme();
+      }
+
+      CanvasBG.setReactiveState(res.bgState);
+
+      const entry = {
+        category: cat.title,
+        answer: itemName,
+        value: itemVal,
+        rank,
+        n,
+        points: res.points,
+        tier: res.tier,
+        direction: res.direction,
+        emoji: res.emoji,
+        badgeClass: res.badgeClass,
+        dirClass: res.dirClass,
+        shieldRestored,
+      };
+      Game.history.push(entry);
+      renderReveal(entry, cat);
+    }
+
+    function handleMiss(isTimeout) {
+      stopTimer();
+      SoundFX.timeout();
+      const cat = Game.queue[Game.roundIdx];
+      if (Game.mode === 'endless') {
+        Game.shields = Math.max(0, Game.shields - 1);
+      }
+
+      CanvasBG.setReactiveState('cold');
+
+      const entry = {
+        category: cat.title,
+        answer: isTimeout ? 'SIGNAL LOST (TIMEOUT)' : 'SKIPPED',
+        value: 'No valid lock-in recorded',
+        rank: null,
+        n: cat.items.length,
+        points: 0,
+        tier: '⬛ LOST SIGNAL',
+        direction: isTimeout ? 'TIMEOUT' : 'SKIPPED',
+        emoji: '⬛',
+        badgeClass: 'bg-slate-700/40 text-slate-300 border-slate-500/40',
+        dirClass: 'text-slate-400',
+        shieldRestored: false,
+      };
+      Game.history.push(entry);
+      renderReveal(entry, cat);
+    }
+
+    function getMedianText(cat) {
+      const n = cat.items.length;
+      const low = Math.floor((n + 1) / 2);
+      const high = Math.ceil((n + 1) / 2);
+      if (low === high) {
+        const [name, val] = cat.items[low - 1];
+        return `#${low} ${name} (${val})`;
+      }
+      const [n1, v1] = cat.items[low - 1];
+      const [n2, v2] = cat.items[high - 1];
+      return `#${low} ${n1} (${v1}) & #${high} ${n2} (${v2})`;
+    }
+
+    function renderReveal(entry, cat) {
+      updateHUD();
+      showScreen('reveal');
+
+      const badge = $('reveal-tier-badge');
+      badge.textContent = entry.tier;
+      badge.className = `font-mono text-xs font-extrabold px-3 py-1 rounded-full uppercase tracking-wider border ${entry.badgeClass}`;
+
+      const dir = $('reveal-direction-tag');
+      dir.textContent = entry.direction;
+      dir.className = `font-mono text-xs font-bold ${entry.dirClass}`;
+
+      $('reveal-points').textContent = entry.points;
+      $('reveal-category-name').textContent = entry.category.toUpperCase();
+      $('reveal-answer-name').textContent = entry.answer;
+      $('reveal-rank-text').textContent = entry.rank ? `#${entry.rank} of ${entry.n}` : 'NO RANK';
+      $('reveal-value-text').textContent = entry.value;
+      $('reveal-max-rank').textContent = `#${entry.n} FREEZING`;
+      $('reveal-median-answer').textContent = getMedianText(cat);
+      $('reveal-shield-bonus').classList.toggle('hidden', !entry.shieldRestored);
+
+      // Animate Thermal Spectrum Marker
+      const marker = $('reveal-marker');
+      if (entry.rank) {
+        marker.classList.remove('hidden');
+        marker.style.left = '50%';
+        const pct = ((entry.rank - 1) / (entry.n - 1)) * 100;
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            marker.style.left = `${Math.max(2, Math.min(98, pct))}%`;
+          }, 40);
+        });
+      } else {
+        marker.classList.add('hidden');
+      }
+
+      // Update Next button text
+      const isRunOver =
+        (Game.mode === 'daily' && Game.roundIdx >= 6) ||
+        (Game.mode === 'endless' && Game.shields <= 0);
+
+      $('btn-next-prompt').innerHTML = isRunOver
+        ? 'VIEW MISSION DEBRIEF → <span class="text-slate-500 font-normal ml-1 hidden sm:inline">[ENTER]</span>'
+        : 'NEXT PROMPT → <span class="text-slate-500 font-normal ml-1 hidden sm:inline">[ENTER]</span>';
+    }
+
+    function advanceRound() {
+      const isRunOver =
+        (Game.mode === 'daily' && Game.roundIdx >= 6) ||
+        (Game.mode === 'endless' && Game.shields <= 0);
+
+      if (isRunOver) {
+        finishRun();
+      } else {
+        Game.roundIdx++;
+        loadRound();
+      }
+    }
+
+    function finishRun() {
+      const stats = loadStats();
+      if (Game.mode === 'daily') {
+        const today = getTodayKey();
+        if (stats.lastDailyDate !== today) {
+          // Check consecutive day for streak
+          const yesterday = new Date();
+          yesterday.setDate(yesterday.getDate() - 1);
+          const yKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+          stats.streak = stats.lastDailyDate === yKey ? (stats.streak || 0) + 1 : 1;
+          stats.lastDailyDate = today;
+        }
+        if (stats.bestDaily === null || Game.score > stats.bestDaily) {
+          stats.bestDaily = Game.score;
+        }
+        stats.todayDailyResult = {
+          score: Game.score,
+          history: Game.history,
+        };
+      } else {
+        if (stats.bestEndless === null || Game.score > stats.bestEndless) {
+          stats.bestEndless = Game.score;
+        }
+      }
+      saveStats(stats);
+      refreshTitleStats();
+      renderSummary();
+    }
+
+    function getThermalRating(score, maxScore) {
+      const pct = maxScore > 0 ? score / maxScore : 0;
+      if (pct >= 0.88) return { label: 'HABITABLE PERFECTION', state: 'aurora' };
+      if (pct >= 0.72) return { label: 'GOLDILOCKS CALIBRATED', state: 'aurora' };
+      if (pct >= 0.52) return { label: 'STABLE ORBIT', state: 'nebula' };
+      if (pct >= 0.30) return { label: 'ORBITAL DRIFT', state: 'hot' };
+      return { label: 'SOLAR FLARE ANOMALY', state: 'cold' };
+    }
+
+    function renderSummary() {
+      showScreen('summary');
+      const isDaily = Game.mode === 'daily';
+      const maxScore = isDaily ? 700 : Math.max(100, Game.history.length * 100);
+      const rating = getThermalRating(Game.score, maxScore);
+      CanvasBG.setReactiveState(rating.state);
+
+      $('summary-mode-tag').textContent = isDaily
+        ? `MISSION DEBRIEF // DAILY #${getDailyNumber()}`
+        : `MISSION DEBRIEF // ENDLESS (${Game.history.length} ORBITS)`;
+      $('summary-rating-badge').textContent = rating.label;
+      $('summary-score').textContent = Game.score;
+      $('summary-max-score').textContent = isDaily ? '/ 700' : 'PTS';
+      $('summary-emoji-bar').textContent = Game.history.map((h) => h.emoji).join('');
+
+      const list = $('summary-breakdown');
+      list.innerHTML = '';
+      Game.history.forEach((h, i) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs';
+        row.innerHTML = `
+          <div class="min-w-0">
+            <div class="font-mono text-[10px] text-slate-400 truncate">${i + 1}. ${h.category}</div>
+            <div class="font-display font-semibold text-white truncate">${h.answer} ${h.rank ? `<span class="font-mono text-amber-300/90 text-[11px]">(#${h.rank}/${h.n})</span>` : ''}</div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 font-mono">
+            <span class="text-base">${h.emoji}</span>
+            <span class="font-bold text-white w-10 text-right">+${h.points}</span>
+          </div>
+        `;
+        list.appendChild(row);
+      });
+
+      $('btn-play-again').textContent = isDaily ? 'LAUNCH ENDLESS ORBIT →' : 'PLAY ENDLESS AGAIN →';
+    }
+
+    function copyScorecard() {
+      const isDaily = Game.mode === 'daily';
+      const header = isDaily
+        ? `GOLDILOCKS // DAILY #${getDailyNumber()} (${getTodayKey()})`
+        : `GOLDILOCKS // ENDLESS ORBIT (${Game.history.length} Prompts)`;
+      const scoreLine = isDaily ? `Score: ${Game.score} / 700` : `Score: ${Game.score} pts`;
+      const emojis = Game.history.map((h) => h.emoji).join('');
+      const text = `${header}\n${scoreLine}\n${emojis}\nNot too hot. Not too cold. Just right.`;
+
+      // Reliable iframe-safe clipboard copy
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch (e) {}
+      document.body.removeChild(ta);
+
+      const confirm = $('copy-confirm');
+      confirm.style.opacity = '1';
+      setTimeout(() => {
+        confirm.style.opacity = '0';
+      }, 2200);
+    }
+
+    /* ============================================================================
+       7. LIVE COUNTDOWN TO NEXT DAILY RESET
+    ============================================================================ */
+    function updateCountdown() {
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const diff = Math.max(0, Math.floor((next - now) / 1000));
+      const hh = String(Math.floor(diff / 3600)).padStart(2, '0');
+      const mm = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
+      const ss = String(diff % 60).padStart(2, '0');
+      const str = `NEXT DAILY: ${hh}:${mm}:${ss}`;
+      $('title-countdown').textContent = str;
+      $('summary-next-daily').textContent = str;
+    }
+
+    /* ============================================================================
+       8. EVENT LISTENERS & INITIALIZATION
+    ============================================================================ */
+    window.onload = function () {
+      CanvasBG.start();
+      refreshTitleStats();
+      updateHUD();
+      updateCountdown();
+      setInterval(updateCountdown, 1000);
+
+      $('btn-home').addEventListener('click', () => {
+        stopTimer();
+        CanvasBG.setReactiveState('nebula');
+        showScreen('title');
+        updateHUD();
+        refreshTitleStats();
+      });
+
+      $('btn-theme').addEventListener('click', () => CanvasBG.cycleTheme());
+      $('btn-sound').addEventListener('click', () => SoundFX.toggle());
+
+      $('btn-help').addEventListener('click', () => $('modal-help').classList.remove('hidden'));
+      $('btn-close-help').addEventListener('click', () => $('modal-help').classList.add('hidden'));
+      $('btn-help-got-it').addEventListener('click', () => $('modal-help').classList.add('hidden'));
+
+      $('btn-start-daily').addEventListener('click', () => startMode('daily'));
+      $('btn-start-endless').addEventListener('click', () => startMode('endless'));
+      $('btn-play-again').addEventListener('click', () => startMode('endless'));
+
+      $('answer-form').addEventListener('submit', handleSubmit);
+      $('btn-skip').addEventListener('click', () => handleMiss(false));
+      $('btn-next-prompt').addEventListener('click', advanceRound);
+      $('btn-copy-share').addEventListener('click', copyScorecard);
+
+      // Press Enter on reveal screen to advance
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && Game.screen === 'reveal' && $('modal-help').classList.contains('hidden')) {
+          e.preventDefault();
+          advanceRound();
+        }
+        if (e.key === 'Escape' && !$('modal-help').classList.contains('hidden')) {
+          $('modal-help').classList.add('hidden');
+        }
+      });
+    };
+  </script>
+</body>
+</html>
