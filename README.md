@@ -11,12 +11,5 @@
 - **Zero Build Step:** Pure HTML, CSS, and Vanilla JS. Works locally via `file://` or deployed statically.
 
 ## Quick Start
-
-### Run Locally
-1. Clone the repository:
-   ```bash
-   git clone [https://github.com/YOUR_USERNAME/goldilocks-game.git](https://github.com/YOUR_USERNAME/goldilocks-game.git)
-   cd goldilocks-game
-
 ## Web version demo
 https://sites.google.com/view/goldilocksdailymediantrivia/full-page-embed
