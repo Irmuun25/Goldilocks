@@ -17,3 +17,6 @@
    ```bash
    git clone [https://github.com/YOUR_USERNAME/goldilocks-game.git](https://github.com/YOUR_USERNAME/goldilocks-game.git)
    cd goldilocks-game
+
+## Web version demo
+https://sites.google.com/view/goldilocksdailymediantrivia/full-page-embed
