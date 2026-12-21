@@ -10,6 +10,16 @@
 - **Zero-Dependency Synth Audio:** Procedural Web Audio API sound effects (no external MP3s required).
 - **Zero Build Step:** Pure HTML, CSS, and Vanilla JS. Works locally via `file://` or deployed statically.
 
-## Quick Start
-## Web version demo
-https://sites.google.com/view/goldilocksdailymediantrivia/full-page-embed
+## Play
+**Live demo:** https://sites.google.com/view/goldilocksdailymediantrivia/full-page-embed
+
+## Run Locally
+No install or build step is needed. Clone the repo and open the game file in any modern browser:
+```bash
+git clone https://github.com/Irmuun25/Goldilocks.git
+cd Goldilocks
+open goldilocks_daily_median_trivia.html   # macOS; on Windows use: start goldilocks_daily_median_trivia.html
+```
+
+## Author
+**Munkh-Irmuun Munkhbat** · [GitHub](https://github.com/Irmuun25) · [LinkedIn](https://linkedin.com/in/munkh-irmuun-munkhbat)
